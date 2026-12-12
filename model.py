@@ -82,6 +82,27 @@ def cast_bfloat16(x):
         return x
 
 
+
+def _selected_expert_matmul(inputs, weight, scales, index):
+    """Compute only routed experts for single-token decoding."""
+    ids = index.reshape(-1)
+
+    def compute(item):
+        row, expert = item
+        selected = weight[expert] * scales[expert]
+        result = jnp.einsum("k,kn->n", row, selected)
+
+        # Preserve the promotion of the original one-hot reduction.
+        return result.astype(
+            jnp.result_type(
+                result.dtype,
+                jax.nn.one_hot(expert, weight.shape[0]).dtype,
+            )
+        )
+
+    return jax.lax.map(compute, (inputs, ids))
+
+
 def ffn_size(emb_size, widening_factor):
     _ffn_size = int(widening_factor * emb_size) * 2 // 3
     _ffn_size = _ffn_size + (8 - _ffn_size) % 8  # ensure it's a multiple of 8
@@ -330,6 +351,11 @@ class MoELayer(hk.Module):
             check_rep=False,
         )
         def moe_slow_matmul1(input, weight, scales, index, prob):
+            if index.size == 2 and input.shape[0] == 2:
+                output = _selected_expert_matmul(
+                    input, weight, scales, index
+                )
+                return output
             weight = weight * scales
             one_hot_indices = jax.nn.one_hot(index.reshape(-1), 8, axis=0)
             all_expert_output = jnp.einsum("mk,bkn->bmn", input, weight)
@@ -350,6 +376,11 @@ class MoELayer(hk.Module):
             check_rep=False,
         )
         def moe_slow_matmul2(input, weight, scales, index, prob):
+            if index.size == 2 and input.shape[0] == 2:
+                output = _selected_expert_matmul(
+                    input, weight, scales, index
+                )
+                return jax.lax.psum(output, axis_name="model")
             weight = weight * scales
             one_hot_indices = jax.nn.one_hot(index.reshape(-1), 8, axis=0)
             all_expert_output = jnp.einsum("mk,bkn->bmn", input, weight)
