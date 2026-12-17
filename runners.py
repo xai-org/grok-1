@@ -476,15 +476,15 @@ class InferenceRunner:
                 if size > runner.model.sequence_len:
                     break
                 logger.info("Precompile {}".format(size))
-                prompt_len = len(prompt)
-                prompt = pad_to_size(prompt, size)
+                prompt_len = min(len(prompt), size)
+                padded_prompt = pad_to_size(prompt, size)
                 rngs, last_output, memory, settings = self.prefill_memory(
                     params,
                     rngs,
                     memory,
                     settings,
                     last_output,
-                    prompt,
+                    padded_prompt,
                     prompt_len,
                     rng_seed,
                     new_settings,
@@ -517,8 +517,11 @@ class InferenceRunner:
 
                     i = free_slots.pop()
                     prompt = np.array(tokens, dtype=np.int32)
-                    prompt_len = len(prompt)
-                    prompt = pad_to_size(prompt, self.get_pad_bucket(prompt.shape[0]))
+                    bucket = self.get_pad_bucket(prompt.shape[0])
+                    # pad_to_size left-truncates prompts longer than the bucket,
+                    # so the length handed to prefill must be capped at the bucket.
+                    prompt_len = min(len(prompt), bucket)
+                    prompt = pad_to_size(prompt, bucket)
                     # All tokens are allowed.
                     mask = np.ones((self.vocab_size,), dtype=np.int32)
 
